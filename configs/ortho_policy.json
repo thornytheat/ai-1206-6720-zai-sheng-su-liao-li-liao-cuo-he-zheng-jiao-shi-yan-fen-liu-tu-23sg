@@ -1,0 +1,47 @@
+{
+  "total_buckets": 1000,
+  "priority_ranks": {
+    "safety_holdback": 400,
+    "exclusive_domain": 300,
+    "orthogonal_layer": 200,
+    "baseline": 100
+  },
+  "supported_polymers": {
+    "rPP": {"mfi_min": 2.0, "mfi_max": 65.0, "ash_max_pct": 12.0},
+    "rABS": {"mfi_min": 4.0, "mfi_max": 45.0, "ash_max_pct": 8.0},
+    "rPA6": {"mfi_min": 8.0, "mfi_max": 55.0, "ash_max_pct": 15.0},
+    "rHDPE": {"mfi_min": 0.3, "mfi_max": 35.0, "ash_max_pct": 6.0},
+    "rPC": {"mfi_min": 5.0, "mfi_max": 38.0, "ash_max_pct": 5.0},
+    "rPET": {"mfi_min": 10.0, "mfi_max": 70.0, "ash_max_pct": 4.0}
+  },
+  "default_layers": [
+    {
+      "layer_id": "layer_holdback",
+      "layer_type": "safety_holdback",
+      "layer_salt": "resin-holdback-2026q4",
+      "exclusive_scope": "global",
+      "description": "Global safety holdback control traffic immune to ranking perturbations"
+    },
+    {
+      "layer_id": "layer_mfi_rerank",
+      "layer_type": "exclusive_domain",
+      "layer_salt": "resin-mfi-rerank-v3",
+      "exclusive_scope": "automotive_pp",
+      "description": "Exclusive domain for automotive modified rPP MFI-tolerance matching"
+    },
+    {
+      "layer_id": "layer_recall_blend",
+      "layer_type": "orthogonal_layer",
+      "layer_salt": "resin-recall-blend-v2",
+      "exclusive_scope": "general",
+      "description": "Orthogonal multi-tower pellet retrieval weight experiment"
+    },
+    {
+      "layer_id": "layer_ash_penalty",
+      "layer_type": "orthogonal_layer",
+      "layer_salt": "resin-ash-penalty-v1",
+      "exclusive_scope": "general",
+      "description": "Orthogonal ash-content & moisture penalty calibration layer"
+    }
+  ]
+}

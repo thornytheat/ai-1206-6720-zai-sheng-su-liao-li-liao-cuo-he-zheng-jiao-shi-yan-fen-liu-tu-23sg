@@ -1,0 +1,69 @@
+{
+  "namespace": "recycled_resin_ab_q4",
+  "version": 1,
+  "experiments": [
+    {
+      "experiment_id": "EXP-HOLDBACK-001",
+      "layer_id": "layer_holdback",
+      "layer_type": "safety_holdback",
+      "layer_salt": "resin-holdback-2026q4",
+      "start_utc": "2026-11-01T00:00:00Z",
+      "end_utc": "2026-12-31T00:00:00Z",
+      "slot_start": 0,
+      "slot_end": 50,
+      "polymer_scope": ["rPP", "rABS", "rPA6", "rHDPE", "rPC", "rPET"],
+      "variants": [
+        {"variant_id": "holdback_control", "weight": 1.0, "is_control": true}
+      ],
+      "status": "ACTIVE"
+    },
+    {
+      "experiment_id": "EXP-MFI-AUTO-002",
+      "layer_id": "layer_mfi_rerank",
+      "layer_type": "exclusive_domain",
+      "layer_salt": "resin-mfi-rerank-v3",
+      "start_utc": "2026-11-15T08:00:00+08:00",
+      "end_utc": "2026-12-20T08:00:00+08:00",
+      "slot_start": 0,
+      "slot_end": 600,
+      "polymer_scope": ["rPP", "rABS"],
+      "variants": [
+        {"variant_id": "mfi_ctrl", "weight": 0.5, "is_control": true},
+        {"variant_id": "mfi_narrow_band", "weight": 0.5, "is_control": false}
+      ],
+      "status": "ACTIVE"
+    },
+    {
+      "experiment_id": "EXP-RECALL-003",
+      "layer_id": "layer_recall_blend",
+      "layer_type": "orthogonal_layer",
+      "layer_salt": "resin-recall-blend-v2",
+      "start_utc": "2026-11-10T00:00:00Z",
+      "end_utc": "2026-12-25T00:00:00Z",
+      "slot_start": 0,
+      "slot_end": 1000,
+      "polymer_scope": ["rPP", "rABS", "rPA6", "rHDPE", "rPC", "rPET"],
+      "variants": [
+        {"variant_id": "recall_base", "weight": 0.5, "is_control": true},
+        {"variant_id": "recall_mfi_dense", "weight": 0.5, "is_control": false}
+      ],
+      "status": "ACTIVE"
+    },
+    {
+      "experiment_id": "EXP-ASH-PENALTY-004",
+      "layer_id": "layer_ash_penalty",
+      "layer_type": "orthogonal_layer",
+      "layer_salt": "resin-ash-penalty-v1",
+      "start_utc": "2026-11-10T00:00:00Z",
+      "end_utc": "2026-12-25T00:00:00Z",
+      "slot_start": 200,
+      "slot_end": 800,
+      "polymer_scope": ["rPP", "rPA6", "rHDPE"],
+      "variants": [
+        {"variant_id": "ash_ctrl", "weight": 0.4, "is_control": true},
+        {"variant_id": "ash_strict", "weight": 0.6, "is_control": false}
+      ],
+      "status": "ACTIVE"
+    }
+  ]
+}

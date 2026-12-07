@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "recycled-resin-ab"
+version = "0.1.0"
+description = "Orthogonal A/B experiment bucketing, mutual-exclusion arbitration, SRM/Welford melt-flow-index return guard, and automatic circuit-breaker rollback for recycled plastic pellet matching."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+recycled-resin-ab = "recycled_resin_ab.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

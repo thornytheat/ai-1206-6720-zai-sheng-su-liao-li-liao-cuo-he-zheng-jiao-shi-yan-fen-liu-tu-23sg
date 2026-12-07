@@ -1,0 +1,23 @@
+{
+  "healthy_window": {
+    "experiment_id": "EXP-MFI-AUTO-002",
+    "observed_counts": [508, 492],
+    "expected_weights": [0.5, 0.5],
+    "mfi_return_rates": [0.011, 0.013, 0.012, 0.014, 0.010, 0.012, 0.013, 0.011, 0.012, 0.013, 0.011, 0.012],
+    "current_return_rate": 0.013
+  },
+  "degraded_srm_and_spike": {
+    "experiment_id": "EXP-MFI-AUTO-002",
+    "observed_counts": [640, 360],
+    "expected_weights": [0.5, 0.5],
+    "mfi_return_rates": [0.012, 0.013, 0.012, 0.014, 0.011, 0.013, 0.012, 0.012, 0.013, 0.012],
+    "current_return_rate": 0.089
+  },
+  "degraded_zero_variance_and_empty": {
+    "experiment_id": "EXP-RECALL-003",
+    "observed_counts": [0, 0],
+    "expected_weights": [0.5, 0.5],
+    "mfi_return_rates": [100000.015, 100000.015, 100000.015, 100000.015, 100000.015],
+    "current_return_rate": 100000.015
+  }
+}

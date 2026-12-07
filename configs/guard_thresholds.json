@@ -1,0 +1,14 @@
+{
+  "srm_alpha": 0.001,
+  "srm_min_total_traffic": 30,
+  "mfi_return_rate_max": 0.045,
+  "mfi_return_rate_warn": 0.032,
+  "welford_z_threshold": 3.0,
+  "welford_eps": 1e-9,
+  "min_eval_samples": 10,
+  "consecutive_breaches_to_open": 2,
+  "calibration_temperature": 1.65,
+  "helmholtz_energy_threshold": -2.15,
+  "decimal_quant": "0.000001",
+  "basis_points_total": 10000
+}

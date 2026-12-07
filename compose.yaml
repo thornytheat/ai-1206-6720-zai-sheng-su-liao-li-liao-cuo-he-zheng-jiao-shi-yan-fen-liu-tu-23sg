@@ -1,0 +1,19 @@
+services:
+  recycled-resin-ab:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "19220:8000"
+    environment:
+      RRA_HOST: "0.0.0.0"
+      RRA_PORT: "8000"
+      RRA_DB_PATH: "/app/data/recycled_resin_ab.sqlite3"
+      RRA_POLICY_PATH: "/app/configs/ortho_policy.json"
+      RRA_GUARD_PATH: "/app/configs/guard_thresholds.json"
+    volumes:
+      - rra_ab_data:/app/data
+    restart: unless-stopped
+
+volumes:
+  rra_ab_data:

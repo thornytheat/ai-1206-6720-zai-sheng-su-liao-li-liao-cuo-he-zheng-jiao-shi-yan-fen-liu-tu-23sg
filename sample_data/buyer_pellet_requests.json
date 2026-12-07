@@ -1,0 +1,83 @@
+{
+  "normal_requests": [
+    {
+      "request_id": "REQ-20261206-001",
+      "buyer_id": "BUYER-AUTO-PP-1042",
+      "polymer_family": "rPP",
+      "polymer_grade": "rPP-INJ-20",
+      "target_mfi": 20.0,
+      "mfi_tolerance": 2.5,
+      "max_ash_pct": 6.0,
+      "request_ts": "2026-12-06T08:30:00+08:00",
+      "raw_logits": [2.4, 1.1, -0.5]
+    },
+    {
+      "request_id": "REQ-20261206-002",
+      "buyer_id": "BUYER-APPL-ABS-3319",
+      "polymer_family": "rABS",
+      "polymer_grade": "rABS-FR-18",
+      "target_mfi": 18.0,
+      "mfi_tolerance": 2.0,
+      "max_ash_pct": 4.5,
+      "request_ts": "2026-12-06T00:30:00Z",
+      "raw_logits": [1.8, 0.9, -0.2]
+    },
+    {
+      "request_id": "REQ-20261206-003",
+      "buyer_id": "BUYER-ELEC-PA6-7721",
+      "polymer_family": "rPA6",
+      "polymer_grade": "rPA6-GF30-24",
+      "target_mfi": 24.0,
+      "mfi_tolerance": 3.0,
+      "max_ash_pct": 12.0,
+      "request_ts": "2026-12-01T12:00:00Z",
+      "raw_logits": [3.1, 0.4, -1.2]
+    }
+  ],
+  "degraded_requests": [
+    {
+      "request_id": "REQ-20261206-901",
+      "buyer_id": "BUYER-OOD-CERAMIC-01",
+      "polymer_family": "CERAMIC_POWDER",
+      "polymer_grade": "AL2O3-99",
+      "target_mfi": 0.0,
+      "mfi_tolerance": 0.5,
+      "max_ash_pct": 99.0,
+      "request_ts": "2026-12-06T01:00:00Z",
+      "raw_logits": [0.1, 0.05, 0.02]
+    },
+    {
+      "request_id": "REQ-20261206-902",
+      "buyer_id": "BUYER-EXTREME-LOGIT-02",
+      "polymer_family": "rPP",
+      "polymer_grade": "rPP-EXT-35",
+      "target_mfi": 35.0,
+      "mfi_tolerance": 3.0,
+      "max_ash_pct": 5.0,
+      "request_ts": "2026-12-06T02:00:00Z",
+      "raw_logits": [450.0, 448.0, -490.0]
+    },
+    {
+      "request_id": "REQ-20261206-903",
+      "buyer_id": "BUYER-BOUNDARY-END-03",
+      "polymer_family": "rHDPE",
+      "polymer_grade": "rHDPE-BM-05",
+      "target_mfi": 5.5,
+      "mfi_tolerance": 1.0,
+      "max_ash_pct": 3.0,
+      "request_ts": "2026-12-25T00:00:00Z",
+      "raw_logits": [1.9, 0.8, 0.1]
+    },
+    {
+      "request_id": "REQ-20261206-904",
+      "buyer_id": "BUYER-FLAT-OOD-04",
+      "polymer_family": "rPP",
+      "polymer_grade": "rPP-INJ-22",
+      "target_mfi": 22.0,
+      "mfi_tolerance": 2.0,
+      "max_ash_pct": 5.0,
+      "request_ts": "2026-12-06T03:00:00Z",
+      "raw_logits": [0.1, 0.1, 0.05]
+    }
+  ]
+}
