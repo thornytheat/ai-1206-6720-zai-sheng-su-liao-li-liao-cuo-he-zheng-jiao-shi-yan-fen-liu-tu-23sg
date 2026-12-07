@@ -1,0 +1,16 @@
+{
+  "min_samples_per_arm": 2,
+  "min_total_samples": 4,
+  "min_exposures_per_arm": 1,
+  "min_deals_per_arm": 1,
+  "require_both_arms": true,
+  "max_arm_sample_ratio": null,
+  "maturity_seconds": 0,
+  "min_mature_exposure_ratio": 1.0,
+  "alpha": 0.05,
+  "min_rate_denominator_for_test": 2,
+  "speed_lag_ratio_warn": 5.0,
+  "primary_metric": "deal_conversion_rate",
+  "default_namespace": "recycled_resin_ab_q4",
+  "readiness_note": "Gate releases gain results only when every compared arm has a quorum of adopted, non-withdrawn callback samples and a matching exposure base; callback arrival speed alone can never trigger a result."
+}

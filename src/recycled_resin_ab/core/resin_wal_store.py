@@ -309,6 +309,61 @@ class ResinWalStore:
                     last_return_rate REAL NOT NULL,
                     updated_utc TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS order_callbacks (
+                    callback_id TEXT PRIMARY KEY,
+                    sample_id TEXT NOT NULL,
+                    verdict_id TEXT NOT NULL,
+                    order_id TEXT NOT NULL,
+                    experiment_id TEXT NOT NULL,
+                    variant_id TEXT NOT NULL,
+                    is_control INTEGER NOT NULL,
+                    arm_role TEXT NOT NULL,
+                    config_hash TEXT NOT NULL,
+                    pinned_version INTEGER,
+                    pinned_action TEXT,
+                    buyer_id TEXT NOT NULL,
+                    converted INTEGER NOT NULL,
+                    deal_amount REAL NOT NULL DEFAULT 0,
+                    event_utc TEXT,
+                    callback_utc TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'ACTIVE',
+                    withdrawal_id TEXT,
+                    withdrawn_utc TEXT,
+                    payload_json TEXT NOT NULL,
+                    created_utc TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_order_callbacks_verdict
+                    ON order_callbacks(verdict_id);
+                CREATE INDEX IF NOT EXISTS idx_order_callbacks_order
+                    ON order_callbacks(order_id);
+                CREATE INDEX IF NOT EXISTS idx_order_callbacks_scope
+                    ON order_callbacks(experiment_id, variant_id, status, config_hash);
+                CREATE TABLE IF NOT EXISTS order_withdrawals (
+                    withdrawal_id TEXT PRIMARY KEY,
+                    target_type TEXT NOT NULL,
+                    target_key TEXT NOT NULL,
+                    order_id TEXT,
+                    callback_id TEXT,
+                    verdict_id TEXT,
+                    reason TEXT,
+                    applied_count INTEGER NOT NULL DEFAULT 0,
+                    callback_ids_json TEXT NOT NULL DEFAULT '[]',
+                    payload_json TEXT NOT NULL,
+                    received_utc TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS gain_evaluation_reports (
+                    report_id TEXT PRIMARY KEY,
+                    scope_key TEXT NOT NULL,
+                    experiment_id TEXT NOT NULL,
+                    namespace TEXT,
+                    config_hash TEXT,
+                    ready INTEGER NOT NULL,
+                    status TEXT NOT NULL,
+                    payload_json TEXT NOT NULL,
+                    created_utc TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_gain_reports_scope
+                    ON gain_evaluation_reports(experiment_id, scope_key, created_utc);
                 """
             )
 
@@ -557,6 +612,330 @@ class ResinWalStore:
                 }
                 for r in rows
             ]
+
+    def get_routing_verdict(self, verdict_id: str) -> dict[str, Any] | None:
+        """Fetch one archived routing verdict payload by its deterministic verdict_id."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT payload_json FROM routing_verdicts WHERE verdict_id = ?",
+                (verdict_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            return json.loads(row["payload_json"])
+
+    def query_all_verdicts(self, limit: int = 200000) -> list[dict[str, Any]]:
+        """Return all verdict payloads in exposure order for gain evaluation joins."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT payload_json FROM routing_verdicts "
+                "ORDER BY created_utc ASC, verdict_id ASC LIMIT ?",
+                (limit,),
+            ).fetchall()
+            return [json.loads(r["payload_json"]) for r in rows]
+
+    def get_revision_by_config_hash(self, config_hash: str) -> dict[str, Any] | None:
+        """Resolve the published/rollback revision that owns a pinned config_hash."""
+        with self._lock:
+            row = self._conn.execute(
+                """
+                SELECT namespace, version, config_hash, action, effective_start_utc,
+                       effective_end_utc, payload_json, created_utc
+                FROM experiment_revisions WHERE config_hash = ?
+                ORDER BY version DESC LIMIT 1
+                """,
+                (config_hash,),
+            ).fetchone()
+            if row is not None:
+                return {
+                    "namespace": row["namespace"],
+                    "version": int(row["version"]),
+                    "config_hash": row["config_hash"],
+                    "action": row["action"],
+                    "effective_start_utc": row["effective_start_utc"],
+                    "effective_end_utc": row["effective_end_utc"],
+                    "payload": json.loads(row["payload_json"]),
+                    "created_utc": row["created_utc"],
+                }
+            row = self._conn.execute(
+                """
+                SELECT namespace, version, config_hash, state, payload_json, updated_utc
+                FROM experiment_namespaces WHERE config_hash = ?
+                """,
+                (config_hash,),
+            ).fetchone()
+            if row is None:
+                return None
+            return {
+                "namespace": row["namespace"],
+                "version": int(row["version"]),
+                "config_hash": row["config_hash"],
+                "action": row["state"],
+                "effective_start_utc": None,
+                "effective_end_utc": None,
+                "payload": json.loads(row["payload_json"]),
+                "created_utc": row["updated_utc"],
+            }
+
+    def list_config_hashes_for_namespace(self, namespace: str) -> list[str]:
+        """List every config_hash ever published for a namespace (including rollbacks)."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT DISTINCT config_hash FROM experiment_revisions WHERE namespace = ?",
+                (namespace,),
+            ).fetchall()
+            hashes = [r["config_hash"] for r in rows]
+            row = self._conn.execute(
+                "SELECT config_hash FROM experiment_namespaces WHERE namespace = ?",
+                (namespace,),
+            ).fetchone()
+            if row is not None and row["config_hash"] not in hashes:
+                hashes.append(row["config_hash"])
+            return hashes
+
+    def insert_order_callback(self, record: dict[str, Any]) -> str:
+        """Insert an idempotent order callback. Returns 'inserted' or 'duplicate'."""
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE;")
+            try:
+                existing = self._conn.execute(
+                    "SELECT callback_id FROM order_callbacks WHERE callback_id = ?",
+                    (record["callback_id"],),
+                ).fetchone()
+                if existing is not None:
+                    self._conn.execute("COMMIT;")
+                    return "duplicate"
+                self._conn.execute(
+                    """
+                    INSERT INTO order_callbacks
+                    (callback_id, sample_id, verdict_id, order_id, experiment_id, variant_id,
+                     is_control, arm_role, config_hash, pinned_version, pinned_action, buyer_id,
+                     converted, deal_amount, event_utc, callback_utc, status, withdrawal_id,
+                     withdrawn_utc, payload_json, created_utc)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        record["callback_id"],
+                        record["sample_id"],
+                        record["verdict_id"],
+                        record["order_id"],
+                        record["experiment_id"],
+                        record["variant_id"],
+                        1 if record["is_control"] else 0,
+                        record["arm_role"],
+                        record["config_hash"],
+                        record.get("pinned_version"),
+                        record.get("pinned_action"),
+                        record["buyer_id"],
+                        1 if record["converted"] else 0,
+                        float(record.get("deal_amount", 0.0) or 0.0),
+                        record.get("event_utc"),
+                        record["callback_utc"],
+                        record.get("status", "ACTIVE"),
+                        record.get("withdrawal_id"),
+                        record.get("withdrawn_utc"),
+                        json.dumps(record, ensure_ascii=False, sort_keys=True),
+                        record.get("created_utc", utc_now_iso()),
+                    ),
+                )
+                self._conn.execute("COMMIT;")
+                return "inserted"
+            except Exception:
+                if self._conn.in_transaction:
+                    self._conn.execute("ROLLBACK;")
+                raise
+
+    def get_order_callback(self, callback_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT payload_json FROM order_callbacks WHERE callback_id = ?",
+                (callback_id,),
+            ).fetchone()
+            return json.loads(row["payload_json"]) if row is not None else None
+
+    def list_order_callbacks(
+        self,
+        verdict_id: str | None = None,
+        order_id: str | None = None,
+        callback_id: str | None = None,
+        experiment_id: str | None = None,
+        status: str | None = None,
+        config_hash: str | None = None,
+        limit: int = 200000,
+    ) -> list[dict[str, Any]]:
+        """Query callback samples with optional equality filters (all statuses unless given)."""
+        clauses: list[str] = []
+        params: list[Any] = []
+        for column, value in (
+            ("verdict_id", verdict_id),
+            ("order_id", order_id),
+            ("callback_id", callback_id),
+            ("experiment_id", experiment_id),
+            ("status", status),
+            ("config_hash", config_hash),
+        ):
+            if value is not None:
+                clauses.append(f"{column} = ?")
+                params.append(value)
+        where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT payload_json FROM order_callbacks{where} "
+                "ORDER BY created_utc ASC, callback_id ASC LIMIT ?",
+                (*params, limit),
+            ).fetchall()
+            return [json.loads(r["payload_json"]) for r in rows]
+
+    def withdraw_order_callbacks(
+        self,
+        withdrawal_id: str,
+        withdrawn_utc: str,
+        order_id: str | None = None,
+        callback_id: str | None = None,
+        verdict_id: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Mark matching ACTIVE callback samples WITHDRAWN and rewrite their payloads."""
+        clauses = ["status = 'ACTIVE'"]
+        params: list[Any] = []
+        if order_id is not None:
+            clauses.append("order_id = ?")
+            params.append(order_id)
+        if callback_id is not None:
+            clauses.append("callback_id = ?")
+            params.append(callback_id)
+        if verdict_id is not None:
+            clauses.append("verdict_id = ?")
+            params.append(verdict_id)
+        where = " WHERE " + " AND ".join(clauses)
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE;")
+            try:
+                rows = self._conn.execute(
+                    f"SELECT callback_id, payload_json FROM order_callbacks{where}",
+                    params,
+                ).fetchall()
+                updated: list[dict[str, Any]] = []
+                for row in rows:
+                    record = json.loads(row["payload_json"])
+                    record["status"] = "WITHDRAWN"
+                    record["withdrawal_id"] = withdrawal_id
+                    record["withdrawn_utc"] = withdrawn_utc
+                    payload_json = json.dumps(record, ensure_ascii=False, sort_keys=True)
+                    self._conn.execute(
+                        """
+                        UPDATE order_callbacks
+                        SET status = 'WITHDRAWN', withdrawal_id = ?, withdrawn_utc = ?,
+                            payload_json = ?
+                        WHERE callback_id = ?
+                        """,
+                        (withdrawal_id, withdrawn_utc, payload_json, row["callback_id"]),
+                    )
+                    updated.append(record)
+                self._conn.execute("COMMIT;")
+                return updated
+            except Exception:
+                if self._conn.in_transaction:
+                    self._conn.execute("ROLLBACK;")
+                raise
+
+    def save_order_withdrawal(self, record: dict[str, Any]) -> str:
+        """Persist a withdrawal event with idempotent withdrawal_id; return inserted/duplicate."""
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE;")
+            try:
+                existing = self._conn.execute(
+                    "SELECT withdrawal_id FROM order_withdrawals WHERE withdrawal_id = ?",
+                    (record["withdrawal_id"],),
+                ).fetchone()
+                if existing is not None:
+                    self._conn.execute("COMMIT;")
+                    return "duplicate"
+                self._conn.execute(
+                    """
+                    INSERT INTO order_withdrawals
+                    (withdrawal_id, target_type, target_key, order_id, callback_id, verdict_id,
+                     reason, applied_count, callback_ids_json, payload_json, received_utc)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        record["withdrawal_id"],
+                        record["target_type"],
+                        record["target_key"],
+                        record.get("order_id"),
+                        record.get("callback_id"),
+                        record.get("verdict_id"),
+                        record.get("reason"),
+                        int(record.get("applied_count", 0)),
+                        json.dumps(record.get("callback_ids", []), ensure_ascii=False),
+                        json.dumps(record, ensure_ascii=False, sort_keys=True),
+                        record.get("received_utc", utc_now_iso()),
+                    ),
+                )
+                self._conn.execute("COMMIT;")
+                return "inserted"
+            except Exception:
+                if self._conn.in_transaction:
+                    self._conn.execute("ROLLBACK;")
+                raise
+
+    def get_order_withdrawal(self, withdrawal_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT payload_json FROM order_withdrawals WHERE withdrawal_id = ?",
+                (withdrawal_id,),
+            ).fetchone()
+            return json.loads(row["payload_json"]) if row is not None else None
+
+    def save_gain_report(self, record: dict[str, Any]) -> None:
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE;")
+            try:
+                self._conn.execute(
+                    """
+                    INSERT OR REPLACE INTO gain_evaluation_reports
+                    (report_id, scope_key, experiment_id, namespace, config_hash, ready,
+                     status, payload_json, created_utc)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        record["report_id"],
+                        record.get("scope_key", "*"),
+                        record.get("experiment_id", "*"),
+                        record.get("namespace"),
+                        record.get("config_hash"),
+                        1 if record.get("ready") else 0,
+                        record.get("status", "NOT_READY"),
+                        json.dumps(record, ensure_ascii=False, sort_keys=True),
+                        record.get("generated_utc", utc_now_iso()),
+                    ),
+                )
+                self._conn.execute("COMMIT;")
+            except Exception:
+                if self._conn.in_transaction:
+                    self._conn.execute("ROLLBACK;")
+                raise
+
+    def query_latest_gain_report(
+        self,
+        experiment_id: str | None = None,
+        scope_key: str | None = None,
+    ) -> dict[str, Any] | None:
+        clauses = []
+        params: list[Any] = []
+        if experiment_id is not None:
+            clauses.append("experiment_id = ?")
+            params.append(experiment_id)
+        if scope_key is not None:
+            clauses.append("scope_key = ?")
+            params.append(scope_key)
+        where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+        with self._lock:
+            row = self._conn.execute(
+                f"SELECT payload_json FROM gain_evaluation_reports{where} "
+                "ORDER BY created_utc DESC, report_id DESC LIMIT 1",
+                params,
+            ).fetchone()
+            return json.loads(row["payload_json"]) if row is not None else None
 
     def close(self) -> None:
         with self._lock:

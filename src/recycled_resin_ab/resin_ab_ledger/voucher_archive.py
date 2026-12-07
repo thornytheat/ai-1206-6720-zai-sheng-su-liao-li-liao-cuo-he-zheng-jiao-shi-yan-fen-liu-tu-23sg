@@ -43,6 +43,7 @@ def assemble_routing_verdict(
         winning_experiment_id=None if calibration.ood_rejected else (winner.experiment_id if winner else None),
         winning_variant_id="control_ood_fallback" if calibration.ood_rejected else (winner.variant_id if winner else None),
         winning_layer_type=winner.layer_type if (winner and not calibration.ood_rejected) else None,
+        winning_is_control=(winner.is_control if (winner and not calibration.ood_rejected) else None),
         config_hash=arbitration.config_hash,
         decision_status=status,
         ood_rejected=(not eligibility.eligible) or calibration.ood_rejected,

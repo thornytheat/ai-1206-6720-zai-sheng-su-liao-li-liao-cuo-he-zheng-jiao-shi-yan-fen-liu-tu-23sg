@@ -22,7 +22,36 @@ ROUTE_CATALOG: list[dict[str, str]] = [
     {"method": "POST", "path": "/api/resin/exp/publish", "summary": "WAL optimistic-locked experiment publish"},
     {"method": "POST", "path": "/api/resin/exp/rollback", "summary": "Experiment rollback & voucher issuance"},
     {"method": "GET", "path": "/api/resin/ledger", "summary": "Config-hash-bound verdict/voucher ledger & export"},
+    {"method": "POST", "path": "/api/resin/order/callback", "summary": "Idempotent real-order callback pinned to the verdict's exposure version"},
+    {"method": "POST", "path": "/api/resin/order/withdraw", "summary": "Withdraw a deal record; later gain evaluations exclude the sample"},
+    {"method": "POST", "path": "/api/resin/order/evaluate", "summary": "System readiness gate + experiment/control gain (uplift) evaluation"},
+    {"method": "GET", "path": "/api/resin/order/samples", "summary": "Query adopted callback samples by verdict_id or filters"},
+    {"method": "GET", "path": "/api/resin/gain/report", "summary": "Fetch the latest persisted gain evaluation report"},
 ]
+
+ORDER_CALLBACK_PATHS = {
+    "/api/resin/order/callback",
+    "/api/resin/order/callbacks",
+    "/api/resin/order/feedback",
+    "/api/resin/deal/callback",
+    "/api/resin/deal/feedback",
+    "/api/resin/callback",
+}
+ORDER_WITHDRAW_PATHS = {
+    "/api/resin/order/withdraw",
+    "/api/resin/order/withdrawal",
+    "/api/resin/order/withdraw-record",
+    "/api/resin/deal/withdraw",
+    "/api/resin/deal/withdrawal",
+}
+ORDER_EVALUATE_PATHS = {
+    "/api/resin/order/evaluate",
+    "/api/resin/order/gain",
+    "/api/resin/gain/evaluate",
+    "/api/resin/gain/evaluation",
+    "/api/resin/uplift/evaluate",
+    "/api/resin/order/uplift",
+}
 
 
 class ResinHttpServer(ThreadingHTTPServer):
@@ -118,6 +147,91 @@ class ResinRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.OK, data)
                 return
 
+            if path == "/api/resin/order/samples":
+                qs = parse_qs(parsed.query)
+                verdict_id = qs.get("verdict_id", [None])[0]
+                with self.server.runtime_lock:
+                    self.server.runtime.ensure_default_flights(DEFAULT_NAMESPACE)
+                    if verdict_id:
+                        data = self.server.runtime.query_verdict_samples(verdict_id)
+                    else:
+                        limit_raw = qs.get("limit", ["200"])[0]
+                        try:
+                            limit = max(1, min(10000, int(limit_raw)))
+                        except ValueError as exc:
+                            raise ValidationError("INVALID_LIMIT", "limit query param must be an integer.") from exc
+                        data = {
+                            "samples": self.server.runtime.query_order_samples(
+                                {
+                                    "verdict_id": verdict_id,
+                                    "order_id": qs.get("order_id", [None])[0],
+                                    "experiment_id": qs.get("experiment_id", [None])[0],
+                                    "status": qs.get("status", [None])[0],
+                                    "config_hash": qs.get("config_hash", [None])[0],
+                                    "limit": limit,
+                                }
+                            ),
+                        }
+                self._send_json(HTTPStatus.OK, data)
+                return
+
+            if path.startswith("/api/resin/order/verdicts/") and path.endswith("/samples"):
+                verdict_id = path[len("/api/resin/order/verdicts/"):-len("/samples")].strip("/")
+                if not verdict_id:
+                    raise ValidationError("MISSING_VERDICT_ID", "verdict_id path segment is required.")
+                with self.server.runtime_lock:
+                    data = self.server.runtime.query_verdict_samples(verdict_id)
+                self._send_json(HTTPStatus.OK, data)
+                return
+
+            if path == "/api/resin/gain/report":
+                qs = parse_qs(parsed.query)
+                experiment_id = qs.get("experiment_id", [None])[0]
+                with self.server.runtime_lock:
+                    report = self.server.runtime.order_feedback_service.latest_report(experiment_id)
+                if report is None:
+                    self._send_json(
+                        HTTPStatus.NOT_FOUND,
+                        {"error_code": "GAIN_REPORT_NOT_FOUND", "message": "No gain evaluation has been computed yet."},
+                    )
+                    return
+                self._send_json(HTTPStatus.OK, report)
+                return
+
+            if path in ORDER_EVALUATE_PATHS:
+                qs = parse_qs(parsed.query)
+
+                def qparam(name: str) -> str | None:
+                    return qs.get(name, [None])[0]
+
+                eval_payload: dict[str, Any] = {
+                    "experiment_id": qparam("experiment_id"),
+                    "namespace": qparam("namespace") or DEFAULT_NAMESPACE,
+                    "config_hash": qparam("config_hash"),
+                    "control_variant_id": qparam("control_variant_id"),
+                    "treatment_variant_id": qparam("treatment_variant_id"),
+                    "as_of_utc": qparam("as_of_utc"),
+                    "since_utc": qparam("since_utc"),
+                    "until_utc": qparam("until_utc"),
+                }
+                for int_key in (
+                    "min_samples_per_arm",
+                    "min_total_samples",
+                    "min_exposures_per_arm",
+                    "min_deals_per_arm",
+                    "maturity_seconds",
+                ):
+                    raw_value = qparam(int_key)
+                    if raw_value is not None:
+                        try:
+                            eval_payload[int_key] = int(raw_value)
+                        except ValueError as exc:
+                            raise ValidationError("INVALID_POLICY_PARAM", f"{int_key} must be an integer.") from exc
+                with self.server.runtime_lock:
+                    data = self.server.runtime.evaluate_order_gain(eval_payload)
+                self._send_json(HTTPStatus.OK, data)
+                return
+
             self._send_json(
                 HTTPStatus.NOT_FOUND,
                 {"error_code": "ROUTE_NOT_FOUND", "message": f"Unknown GET route: {path}"},
@@ -140,6 +254,12 @@ class ResinRequestHandler(BaseHTTPRequestHandler):
                     res = self.server.runtime.publish_namespace(body)
                 elif path == "/api/resin/exp/rollback":
                     res = self.server.runtime.rollback_namespace(body)
+                elif path in ORDER_CALLBACK_PATHS:
+                    res = self.server.runtime.ingest_order_callback(body)
+                elif path in ORDER_WITHDRAW_PATHS:
+                    res = self.server.runtime.withdraw_order_record(body)
+                elif path in ORDER_EVALUATE_PATHS:
+                    res = self.server.runtime.evaluate_order_gain(body)
                 else:
                     self._send_json(
                         HTTPStatus.NOT_FOUND,

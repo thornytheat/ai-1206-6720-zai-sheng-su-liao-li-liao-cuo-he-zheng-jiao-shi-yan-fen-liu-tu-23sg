@@ -19,6 +19,7 @@ from recycled_resin_ab.pellet_req_route import PelletRequestRouteService
 from recycled_resin_ab.reject_breaker import RejectBreakerService
 from recycled_resin_ab.resin_ab_ledger import ResinAbLedgerService
 from recycled_resin_ab.resin_exp_vault import ResinExpVaultService
+from recycled_resin_ab.resin_order_feedback import ResinOrderFeedbackService
 from recycled_resin_ab.resin_ortho_grid import ResinOrthoGridService
 from recycled_resin_ab.resin_srm_stat import ResinSrmStatService
 from recycled_resin_ab.resin_uplift_cal import ResinUpliftCalService
@@ -53,8 +54,13 @@ class ResinPipelineRuntime:
         root = resolve_project_root()
         pol_path = policy_path or os.environ.get("RRA_POLICY_PATH") or (root / "configs" / "ortho_policy.json")
         grd_path = guard_path or os.environ.get("RRA_GUARD_PATH") or (root / "configs" / "guard_thresholds.json")
+        fb_path = os.environ.get("RRA_FEEDBACK_POLICY_PATH") or (root / "configs" / "order_feedback_policy.json")
         self.policy_config = load_json_config(pol_path)
         self.guard_config = load_json_config(grd_path)
+        try:
+            self.feedback_policy = load_json_config(fb_path) if Path(fb_path).is_file() else {}
+        except (OSError, json.JSONDecodeError):
+            self.feedback_policy = {}
 
         self.store = ResinWalStore(db_path=db_path)
         self.registry = ConfigHashRegistry(initial_hash="bootstrap-0000")
@@ -66,7 +72,8 @@ class ResinPipelineRuntime:
                 "resin_srm_stat": ["reject_breaker"],
                 "reject_breaker": ["resin_ab_ledger"],
                 "resin_exp_vault": ["resin_ortho_grid", "reject_breaker", "resin_ab_ledger"],
-                "resin_ab_ledger": [],
+                "resin_ab_ledger": ["resin_order_feedback"],
+                "resin_order_feedback": [],
             }
         )
 
@@ -82,6 +89,14 @@ class ResinPipelineRuntime:
             guard_config=self.guard_config,
         )
         self.ledger_service = ResinAbLedgerService(store=self.store, registry=self.registry)
+        self.order_feedback_service = ResinOrderFeedbackService(
+            store=self.store,
+            policy=self.feedback_policy,
+            registry=self.registry,
+        )
+        # Vocabulary aliases sharing the exact same service instance.
+        self.order_callback_service = self.order_feedback_service
+        self.gain_evaluation_service = self.order_feedback_service
 
     def ensure_default_flights(self, namespace: str = DEFAULT_NAMESPACE) -> dict[str, Any]:
         snap = self.vault_service.get_active_snapshot(namespace)
@@ -243,11 +258,153 @@ class ResinPipelineRuntime:
         )
         return result.to_dict()
 
+    # ------------------------------------------------------------------ #
+    # Real-order callback -> gated gain evaluation (resin_order_feedback)
+    # ------------------------------------------------------------------ #
+    def ingest_order_callback(self, raw: dict[str, Any]) -> dict[str, Any]:
+        self.ensure_default_flights(DEFAULT_NAMESPACE)
+        return self.order_feedback_service.ingest_callback(raw).to_dict()
+
+    def withdraw_order_record(self, raw: dict[str, Any]) -> dict[str, Any]:
+        return self.order_feedback_service.withdraw_record(raw).to_dict()
+
+    def evaluate_order_gain(self, raw: dict[str, Any] | None = None) -> dict[str, Any]:
+        payload = dict(raw or {})
+        payload.setdefault("namespace", DEFAULT_NAMESPACE)
+        self.ensure_default_flights(payload["namespace"])
+        return self.order_feedback_service.evaluate_gain(payload).to_dict()
+
+    def query_verdict_samples(self, verdict_id: str) -> dict[str, Any]:
+        return self.order_feedback_service.query_verdict_samples(verdict_id).to_dict()
+
+    def query_order_samples(self, params: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+        params = params or {}
+        return self.order_feedback_service.list_samples(
+            verdict_id=params.get("verdict_id"),
+            order_id=params.get("order_id"),
+            experiment_id=params.get("experiment_id"),
+            status=params.get("status"),
+            config_hash=params.get("config_hash"),
+            limit=int(params.get("limit", 200)),
+        )
+
+    def run_feedback_demo(self) -> dict[str, Any]:
+        """Deterministic walkthrough of callback gating, idempotency, pinning, withdrawal."""
+        ctrl_buyers = ["BUYER-GAIN-002", "BUYER-GAIN-005"]
+        treat_buyers = ["BUYER-GAIN-003", "BUYER-GAIN-009"]
+
+        def route(buyer: str, tag: str) -> dict[str, Any]:
+            return self.route_buyer_request(
+                {
+                    "request_id": f"REQ-FB-DEMO-{tag}",
+                    "buyer_id": buyer,
+                    "polymer_family": "rPP",
+                    "polymer_grade": "rPP-INJ-20",
+                    "target_mfi": 20.0,
+                    "mfi_tolerance": 2.0,
+                    "max_ash_pct": 5.0,
+                    "request_ts": "2026-12-06T01:00:00Z",
+                    "raw_logits": [2.4, 1.1, -0.5],
+                }
+            )["verdict"]
+
+        ctrl = [route(b, f"C{i}") for i, b in enumerate(ctrl_buyers)]
+        treat = [route(b, f"T{i}") for i, b in enumerate(treat_buyers)]
+
+        # Experiment-group deal callbacks arrive first.
+        for i, verdict in enumerate(treat):
+            self.order_feedback_service.ingest_callback(
+                {
+                    "callback_id": f"CB-FB-DEMO-T{i}",
+                    "verdict_id": verdict["verdict_id"],
+                    "order_id": f"ORD-FB-DEMO-T{i}",
+                    "converted": True,
+                    "deal_amount": 1200 + i * 50,
+                    "callback_utc": "2026-12-06T02:00:00Z",
+                }
+            )
+        first = self.order_feedback_service.evaluate_gain(
+            {"experiment_id": "EXP-MFI-AUTO-002", "namespace": DEFAULT_NAMESPACE}
+        ).to_dict()
+
+        # Control callbacks catch up (one deal, one explicit no-deal outcome).
+        self.order_feedback_service.ingest_callback(
+            {"callback_id": "CB-FB-DEMO-C0", "verdict_id": ctrl[0]["verdict_id"],
+             "order_id": "ORD-FB-DEMO-C0", "converted": True, "deal_amount": 980,
+             "callback_utc": "2026-12-06T03:00:00Z"}
+        )
+        self.order_feedback_service.ingest_callback(
+            {"callback_id": "CB-FB-DEMO-C1", "verdict_id": ctrl[1]["verdict_id"],
+             "order_id": "ORD-FB-DEMO-C1", "converted": False,
+             "callback_utc": "2026-12-06T03:05:00Z"}
+        )
+        released = self.order_feedback_service.evaluate_gain(
+            {"experiment_id": "EXP-MFI-AUTO-002", "namespace": DEFAULT_NAMESPACE}
+        ).to_dict()
+
+        # Same retry payload is deduped.
+        duplicate = self.order_feedback_service.ingest_callback(
+            {
+                "callback_id": "CB-FB-DEMO-T0",
+                "verdict_id": treat[0]["verdict_id"],
+                "order_id": "ORD-FB-DEMO-T0",
+                "converted": True,
+                "deal_amount": 1200,
+            }
+        ).to_dict()
+
+        # Withdraw the control deal; the next evaluation drops the sample.
+        withdrawal = self.order_feedback_service.withdraw_record(
+            {"order_id": "ORD-FB-DEMO-C0", "reason": "DEMO_BUYER_CANCELLED"}
+        ).to_dict()
+        post_withdraw = self.order_feedback_service.evaluate_gain(
+            {"experiment_id": "EXP-MFI-AUTO-002", "namespace": DEFAULT_NAMESPACE}
+        ).to_dict()
+        sample_lookup = self.order_feedback_service.query_verdict_samples(ctrl[0]["verdict_id"]).to_dict()
+
+        return {
+            "experiment_id": "EXP-MFI-AUTO-002",
+            "exposure_verdicts": {"control": len(ctrl), "treatment": len(treat)},
+            "treatment_first_evaluation": {
+                "ready": first["ready"],
+                "status": first["status"],
+                "reason_codes": first["readiness"]["reason_codes"],
+                "comparison_released": first["comparison"] is not None,
+            },
+            "released_evaluation": {
+                "ready": released["ready"],
+                "status": released["status"],
+                "control_rate": released["comparison"]["control_rate"] if released["comparison"] else None,
+                "treatment_rate": released["comparison"]["treatment_rate"] if released["comparison"] else None,
+                "relative_uplift": released["comparison"]["relative_uplift"] if released["comparison"] else None,
+                "direction": released["comparison"]["direction"] if released["comparison"] else None,
+                "report_id": released["report_id"],
+            },
+            "duplicate_retry": {
+                "duplicate": duplicate["duplicate"],
+                "applied": duplicate["applied"],
+                "dedup_reason": duplicate["dedup_reason"],
+            },
+            "withdrawal": withdrawal,
+            "post_withdrawal_evaluation": {
+                "ready": post_withdraw["ready"],
+                "status": post_withdraw["status"],
+                "reason_codes": post_withdraw["readiness"]["reason_codes"],
+            },
+            "verdict_sample_lookup": {
+                "verdict_id": ctrl[0]["verdict_id"],
+                "adopted_sample_count": sample_lookup["adopted_sample_count"],
+                "withdrawn_sample_count": sample_lookup["withdrawn_sample_count"],
+                "pinned_config_hash": sample_lookup["pinned_attribution"]["config_hash"],
+            },
+        }
+
     def run_demo(self) -> dict[str, Any]:
         root = resolve_project_root()
         requests_data = load_json_config(root / "sample_data" / "buyer_pellet_requests.json")
         telemetry_data = load_json_config(root / "sample_data" / "mfi_return_telemetry.json")
         self.ensure_default_flights(DEFAULT_NAMESPACE)
+        feedback_demo = self.run_feedback_demo()
         routed = [self.route_buyer_request(req) for req in requests_data.get("normal_requests", [])]
         guard = self.evaluate_guard(telemetry_data["healthy_window"])
         ledger = self.ledger_service.query_ledger(limit=20).to_dict()
@@ -255,6 +412,7 @@ class ResinPipelineRuntime:
             "mode": "demo",
             "routed_count": len(routed),
             "verdicts": [r["verdict"] for r in routed],
+            "feedback_demo": feedback_demo,
             "guard": guard,
             "ledger_summary": {
                 "verdict_count": ledger["verdict_count"],
@@ -338,6 +496,46 @@ def _build_parser() -> argparse.ArgumentParser:
     p_led.add_argument("--config-hash", default=None)
     p_led.add_argument("--export-path", default=None)
 
+    p_cb = sub.add_parser("callback", help="Ingest an idempotent real-order callback bound to a verdict")
+    p_cb.add_argument("--verdict-id", required=True)
+    p_cb.add_argument("--order-id", required=True)
+    p_cb.add_argument("--callback-id", default=None, help="Retry-stable idempotency key; derived if omitted")
+    p_cb.add_argument("--converted", dest="converted", action="store_true", default=True)
+    p_cb.add_argument("--no-converted", dest="converted", action="store_false")
+    p_cb.add_argument("--amount", type=float, default=0.0)
+    p_cb.add_argument("--event-utc", default=None)
+    p_cb.add_argument("--callback-utc", default=None)
+    p_cb.add_argument("--payload-file", default=None, help="Full JSON callback payload (overrides explicit flags)")
+
+    p_wd = sub.add_parser("withdraw", help="Withdraw a deal record so later evaluations exclude it")
+    p_wd.add_argument("--order-id", default=None)
+    p_wd.add_argument("--callback-id", default=None)
+    p_wd.add_argument("--verdict-id", default=None)
+    p_wd.add_argument("--withdrawal-id", default=None)
+    p_wd.add_argument("--reason", default="ORDER_RECORD_WITHDRAWN")
+
+    p_gain = sub.add_parser("gain", help="Run the system readiness gate and experiment/control gain evaluation")
+    p_gain.add_argument("--experiment-id", default=None)
+    p_gain.add_argument("--namespace", default=DEFAULT_NAMESPACE)
+    p_gain.add_argument("--config-hash", default=None)
+    p_gain.add_argument("--control-variant-id", default=None)
+    p_gain.add_argument("--treatment-variant-id", default=None)
+    p_gain.add_argument("--min-samples-per-arm", type=int, default=None)
+    p_gain.add_argument("--min-total-samples", type=int, default=None)
+    p_gain.add_argument("--min-exposures-per-arm", type=int, default=None)
+    p_gain.add_argument("--min-deals-per-arm", type=int, default=None)
+    p_gain.add_argument("--maturity-seconds", type=int, default=None)
+    p_gain.add_argument("--alpha", type=float, default=None)
+    p_gain.add_argument("--as-of-utc", default=None)
+    p_gain.add_argument("--payload-file", default=None)
+
+    p_smp = sub.add_parser("samples", help="Query adopted callback samples by verdict_id or filters")
+    p_smp.add_argument("--verdict-id", default=None)
+    p_smp.add_argument("--order-id", default=None)
+    p_smp.add_argument("--experiment-id", default=None)
+    p_smp.add_argument("--status", default=None)
+    p_smp.add_argument("--limit", type=int, default=200)
+
     return parser
 
 
@@ -416,6 +614,67 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 snap["export_receipt"] = receipt.to_dict()
             result = snap
+        elif args.command == "callback":
+            if args.payload_file:
+                payload = load_json_config(args.payload_file)
+            else:
+                payload = {
+                    "verdict_id": args.verdict_id,
+                    "order_id": args.order_id,
+                    "callback_id": args.callback_id,
+                    "converted": args.converted,
+                    "deal_amount": args.amount,
+                    "event_utc": args.event_utc,
+                    "callback_utc": args.callback_utc,
+                }
+            result = runtime.ingest_order_callback(payload)
+        elif args.command == "withdraw":
+            result = runtime.withdraw_order_record(
+                {
+                    "order_id": args.order_id,
+                    "callback_id": args.callback_id,
+                    "verdict_id": args.verdict_id,
+                    "withdrawal_id": args.withdrawal_id,
+                    "reason": args.reason,
+                }
+            )
+        elif args.command == "gain":
+            if args.payload_file:
+                payload = load_json_config(args.payload_file)
+            else:
+                payload = {
+                    "experiment_id": args.experiment_id,
+                    "namespace": args.namespace,
+                    "config_hash": args.config_hash,
+                    "control_variant_id": args.control_variant_id,
+                    "treatment_variant_id": args.treatment_variant_id,
+                    "as_of_utc": args.as_of_utc,
+                }
+                for key, value in (
+                    ("min_samples_per_arm", args.min_samples_per_arm),
+                    ("min_total_samples", args.min_total_samples),
+                    ("min_exposures_per_arm", args.min_exposures_per_arm),
+                    ("min_deals_per_arm", args.min_deals_per_arm),
+                    ("maturity_seconds", args.maturity_seconds),
+                    ("alpha", args.alpha),
+                ):
+                    if value is not None:
+                        payload[key] = value
+            result = runtime.evaluate_order_gain(payload)
+        elif args.command == "samples":
+            if args.verdict_id:
+                result = runtime.query_verdict_samples(args.verdict_id)
+            else:
+                result = {
+                    "samples": runtime.query_order_samples(
+                        {
+                            "order_id": args.order_id,
+                            "experiment_id": args.experiment_id,
+                            "status": args.status,
+                            "limit": args.limit,
+                        }
+                    )
+                }
         else:
             raise ValidationError("UNKNOWN_COMMAND", f"Unsupported CLI command: {args.command}")
         print(json.dumps(result, indent=2, ensure_ascii=False, sort_keys=True))

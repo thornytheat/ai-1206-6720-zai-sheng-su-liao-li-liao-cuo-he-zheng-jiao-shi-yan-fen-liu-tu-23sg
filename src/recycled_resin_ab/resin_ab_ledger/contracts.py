@@ -18,10 +18,11 @@ class OrthogonalRoutingVerdict:
     winning_experiment_id: str | None
     winning_variant_id: str | None
     winning_layer_type: str | None
-    config_hash: str
-    decision_status: str
-    ood_rejected: bool
-    helmholtz_energy: float
+    winning_is_control: bool | None = None
+    config_hash: str = ""
+    decision_status: str = ""
+    ood_rejected: bool = False
+    helmholtz_energy: float = 0.0
     conflicts: list[dict[str, Any]] = field(default_factory=list)
     window_overlaps: list[dict[str, Any]] = field(default_factory=list)
     orthogonal_assignments: list[dict[str, Any]] = field(default_factory=list)
@@ -38,6 +39,7 @@ class OrthogonalRoutingVerdict:
             "winning_experiment_id": self.winning_experiment_id,
             "winning_variant_id": self.winning_variant_id,
             "winning_layer_type": self.winning_layer_type,
+            "winning_is_control": self.winning_is_control,
             "config_hash": self.config_hash,
             "decision_status": self.decision_status,
             "ood_rejected": self.ood_rejected,

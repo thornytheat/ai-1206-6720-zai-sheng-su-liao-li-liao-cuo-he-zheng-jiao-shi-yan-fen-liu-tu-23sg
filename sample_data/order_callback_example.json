@@ -1,0 +1,10 @@
+{
+  "callback_id": "CB-EXAMPLE-20261207-0001",
+  "verdict_id": "VRD-REPLACE-WITH-ARCHIVED-VERDICT-ID",
+  "order_id": "ORD-EXAMPLE-20261207-0001",
+  "converted": true,
+  "deal_amount": 1280.5,
+  "event_utc": "2026-12-06T10:30:00Z",
+  "callback_utc": "2026-12-06T10:31:12Z",
+  "note": "Same callback_id retried by the order pipeline is stored once and counted once. Attribution (experiment/variant/config_hash) is resolved from the referenced verdict at ingestion and stays pinned after rollback."
+}
